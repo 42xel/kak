@@ -22,6 +22,7 @@ hook global WinSetOption filetype=kak %{
 set-option global scrolloff 3,8
 
 # yanking into clipboard (requires xsel install, and X11 forwarding)
+# TODO: think of multi selection (for now, xsel is ran on all selections, which is a wasteful way to run in only on the last one, which it self is not desirable)
 map global normal <c-y> "<a-|> xsel -ib<ret>"
 map global normal <c-p> "!xsel -bo<ret>"
 map global normal <c-v> "<a-!>xsel -bo<ret>"
@@ -34,15 +35,16 @@ map global insert <c-v> "<a-;><a-!> xsel -bo<ret>"
 map global normal <a-q> ": comment-line<ret>"
 map global insert <a-q> "<a-;>: comment-line<ret>"
 
+# Defining a command as opposed to raw dawging it in order to still have the popup from raw `f`.
 # map global normal f ':on-key %{execute-keys "f%val{key};"}<ret>'
-map global normal f ':f-desel<ret>'
+map global normal f ":f-desel<ret>"
 define-command -hidden f-desel %{
-  execute-keys 'f'
+  execute-keys "%val{count}f"
   on-key %{execute-keys "%val{key};"}
 }
 map global normal <a-f> ':a-f-desel<ret>'
 define-command -hidden a-f-desel %{
-  execute-keys '<a-f>'
+  execute-keys "%val{count}<a-f>"
   on-key %{execute-keys "%val{key};"}
 }
 
@@ -57,12 +59,6 @@ evaluate-commands %sh{
     printf "%s\n" "source '$plugins/plug.kak/rc/plug.kak'"
 }
 plug "andreyorst/plug.kak" noload
-
-# ## TODO test and make better
-# # autopairs
-# plug "alexherbo2/auto-pairs.kak" config %{
-#   enable-auto-pairs
-# }
 
 # TODO: fix bug <a-)> quand la selection contient le début du fichier.
 # pairs
@@ -86,10 +82,12 @@ plug "andreyorst/fzf.kak" config %{
 map -docstring "fzf" global user z ": fzf-mode<ret>"
 
 ## TODO see if still useful after fzf and harpoon/pokemon
+## TODO maybe the mapping shouldn't be here, but on a hook related to `*fd*` instead.
 define-command -docstring "fdfind [<arguments>]: scratch fdfind" -params .. fdfind %{
   edit -scratch *fd*
   execute-keys "gg! fdfind %arg{@}<ret><a-o>"
   map buffer normal <ret> 'x: goto-file<ret>'
+  map buffer insert <ret> '<esc>x: goto-file<ret>'
 }
 alias global fd fdfind
 
@@ -110,8 +108,8 @@ plug "gustavo-hms/luar" %{
 plug "kak-lsp/kak-lsp" do %{
   cargo install --locked --force --path .
   # optional: if you want to use specific language servers
-  # mkdir -p ~/.config/kak-lsp
-  # cp -n kak-lsp.toml ~/.config/kak-lsp/
+  mkdir -p ~/.config/kak-lsp
+  cp -n kak-lsp.toml ~/.config/kak-lsp/
 }
 set-option global lsp_auto_highlight_references true
 map -docstring "lsp mode" global user l ": enter-user-mode lsp<ret>"
@@ -136,14 +134,28 @@ map global goto W '<esc><a-i><a-semicolon>lsp-diagnostic-object<ret>' -docstring
 
 # rust
 hook global WinSetOption filetype=rust %{
-  lsp-enable-window
-  # doesn't work, wrong argument count. see ~/.config/kak/plugins/kak-lsp/rc/lsp.kak:2209:5
-  # lsp-inlay-diagnostics-enable "global"
-
   set-option window makecmd "cargo build --release 2>&1"
   define-command -override -params .. -docstring \
   "build [<arguments>]: cargo build wrapper utility. All arguments are forwarded to the cargo build command."\
   build %{
+    # TODO : properly rewrite make into a Rust build instead of that make hack.
+    hook global WinSetOption filetype=make %{
+      define-command -override -hidden build-gF %{
+        try %{
+          exec 'Jxs--<gt> <ret>lGl'
+        }
+      }
+      # PONDER the 2 isn't exactly Iron clad, going previous error from a non error notably
+      # TODO: use draft and restoration to not clutter the jump list.
+      # TODO: these get borken when you db the *make* buffer. These mapping most likely should use a different hook.
+      map buffer normal <down>   '/^error(?:\[[^\]]+\])?:<ret>:eval build-gF<ret>'
+      map buffer normal <up> '2<a-/>^error(?:\[[^\]]+\])?:<ret>:eval build-gF<ret>'
+      map buffer normal <right> '/^(error|warning)<ret>:eval build-gF<ret>'
+      map buffer normal <left> '2<a-/>^(error|warning)<ret>:eval build-gF<ret>'
+      map buffer normal <tab> '/^(error|warning|note)<ret>:eval build-gF<ret>'
+      map buffer normal <s-tab> '2<a-/>^(error|warning|note)<ret>:eval build-gF<ret>'
+      map buffer normal <ret> ':gf<ret>'
+    }
     set-option window makecmd "cargo build"
     make %arg{@}
   }
@@ -153,6 +165,11 @@ hook global WinSetOption filetype=rust %{
     set-option window makecmd "cargo test"
     make %arg{@}
   }
+
+# lsp is error prone, we start it at the end
+  lsp-enable-window
+  # doesn't work, wrong argument count. see ~/.config/kak/plugins/kak-lsp/rc/lsp.kak:2209:5
+  # lsp-inlay-diagnostics-enable "global"
 
   hook window -group semantic-tokens BufReload .* lsp-semantic-tokens
   hook window -group semantic-tokens NormalIdle .* lsp-semantic-tokens
@@ -206,6 +223,7 @@ hook global BufCreate .*\.kdl %{
 source ~/.config/kak/arrow_keys.kak
 source ~/.config/kak/better-gf.kak
 source ~/.config/kak/gnu_readline.kak
+source "%val{config}/kakoune-repl-buffer/repl-buffer.kak"
 
 source ~/.config/kak/file_mode.kak
 map global -docstring "a mode to chain actions like write, quit ..." normal <c-esc> ':enter-user-mode -lock file<ret>'
@@ -214,6 +232,7 @@ map global -docstring "a mode to chain actions like write, quit ..." user <space
 
 # TODO completions (for some reason -shell-completion does not work)
 # TODO better jumplist
+# TODO remove parameters which prints the full line thanks to better jump list
 define-command -file-completion -params .. -docstring \
   "tree [<arguments>]: execute tree into a buffer, with the following options :
 - -f to have full pathnames.
@@ -225,8 +244,9 @@ tree %{
      delete-buffer *tree*
   }
   edit -scratch *tree*
-  execute-keys "! tree -fF --charset ASCII %arg{@}<ret>%%s^[\h|\-`]+<ret>r<space>gg"
+  execute-keys "! tree -f --charset ASCII %arg{@}<ret>%%s^[\h|\-`]+<ret>r<space>gg"
   map buffer normal <ret> 'x: goto-file<ret>'
+  map buffer insert <ret> '<esc>x: goto-file<ret>'
 }
 
 # TODO: betterise with the arguments for the grep
